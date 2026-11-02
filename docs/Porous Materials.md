@@ -42,7 +42,10 @@ Workers advertise `fem_region_material_models: ["air", "jca", "jcal"]` and
 `fem_region_material_frames: ["rigid", "limp"]`. The Python engine client refuses a porous
 request before submission unless the worker advertises its model and frame, so an
 older engine (which ignored the keys) never solves a porous fill as air. Air
-requests need no capability.
+requests need no capability. A backend entry in the ready event may narrow the list:
+ROCm and Metal announce `fem_region_material_models: ["air"]`, so the client refuses
+a coupled porous request on them before submission, naming the backend; CPU and CUDA
+omit the key and use the worker list. Interior solves always run on CPU.
 
 ## Equivalent fluid
 
@@ -116,6 +119,41 @@ regions take the original operator path and give bit-identical results.
 Diagnostics of porous requests list `fem_region_materials`: per region its
 normalized material and, for porous regions, ρ_eq and K_eq at that frequency as
 `[real, imag]`. Air-only diagnostics are unchanged.
+
+## Region seams
+
+Two bounded regions on the same FEM mesh (same `mesh_ids`, different `volume_groups`)
+meet at the tetrahedron faces both selections have on their exterior. Each shared face is
+classified by its boundary assignments; a side counts as assigned when a mesh triangle on
+the face carries a tag that the region assigns to one of its boundaries:
+
+| Region A | Region B | Result |
+|---|---|---|
+| unassigned | unassigned | **Region seam**: an interior face. The regions share its nodes (corners, and edge nodes for P2), so pressure and volume flux are continuous through the weak form alone, with no boundary or interface object. A triangle on the face whose tag neither region assigns is dropped. |
+| assigned | assigned | Thin rigid partition: each region keeps its own (duplicated) nodes and boundary, exactly as before seams existed. |
+| assigned | unassigned | Error naming both regions and the assigned one: assign the face in both regions or in neither. |
+
+Faces of regions on different meshes are never seams. A node on a seam face is shared by
+every region on that mesh that contains it.
+
+**Bulk loss at seam nodes.** The interior operator for a request with seams is the region
+operator above, so each region's `bulk_loss_factor` acts on its own elements
+(b_r M_r): a seam node gets each side's mass contribution with that side's factor, and
+regions with different factors (air|air or air|porous) are well defined. The coupled FEM–BEM
+caches still scale mass rows per node; there a seam between regions with different bulk loss
+factors is rejected ("joins different bulk loss factors"), equal factors are exact. The
+aggregate's per-node `bulk_loss_factor_by_vertex` holds the first region's factor at seam nodes.
+
+**Output layout.** `fem_nodal_pressure` keeps one row per region-local vertex, regions
+contiguous in request order (`region_ids`, `node_offsets`, `node_counts`), region-local order
+the sorted mesh vertex index. A seam node therefore appears once in each adjoining region's
+block with one value; consumers need no change. Internally `domains[r].vertex_indices` maps
+region-local vertices to the merged FEM nodes and `domains[r].face_indices` region-local
+boundary triangles to the aggregated ones (0 for a dropped seam triangle).
+
+**Diagnostics.** Results of requests with seams carry `fem_region_seams`: per adjoining region
+pair `region_ids`, `mesh_id`, `face_count` and `node_count`. Requests without seams are
+unchanged (no key, bit-identical results).
 
 ## Mesh resolution
 
@@ -198,52 +236,33 @@ per wavelength misses it.
 - Interior FEM solves, CPU.
 - Coupled FEM–BEM solves on the CPU backend (condensed and monolithic, Float64 and
   Float32), including porous regions that reach an interface to the exterior.
-- Coupled solves on CUDA, ROCm and Metal refuse porous regions before mesh or device
-  setup, rather than solving the fill as air.
-- Regions on one mesh do not yet share seam vertices; each region is closed by its
-  own boundaries.
-## Region seams
+- Coupled FEM–BEM solves on CUDA (monolithic and cuDSS condensed), implemented but
+  qualified only by the manual hardware check below; there is no CUDA run in CI.
+- Coupled solves on ROCm and Metal refuse porous regions before mesh or device setup
+  ("Porous region materials are not supported on the metal backend ..."), rather than
+  solving the fill unverified.
+- Region seams work in interior solves and in CPU and CUDA coupled FEM–BEM solves (any
+  region materials; each region's bulk loss acts on its own elements). On ROCm and Metal
+  seams need equal bulk loss on both sides.
+- Deploy and speaker-ROM evaluation do not form the FEM operator (exterior/ROM only); the
+  ROM export reads the condensed CPU system, which already carries the porous operator.
 
-Two bounded regions on the same FEM mesh (same `mesh_ids`, different `volume_groups`)
-meet at the tetrahedron faces both selections have on their exterior. Each shared face is
-classified by its boundary assignments; a side counts as assigned when a mesh triangle on
-the face carries a tag that the region assigns to one of its boundaries:
+**Backends.** Every path forms the same operator on the air pattern. The host builds
+`sum_r a_r K_r + b_r M_r` (`coupled_fem_dynamic_stiffness`), which the CPU monolithic and
+condensed solves, the Float64 FEM reassembly and the CUDA cuDSS condensation consume. The
+CUDA monolithic path scatters frequency-invariant device blocks (`coupled_fem_operator_blocks`:
+`K, M, D_eta M` for air, `K_r, M_r` per region) with per-frequency coefficients
+(`coupled_fem_operator_coefficients`); the CPU suite checks that this scatter equals the host
+operator. Because only values change with frequency, `colptr`/`rowval` are identical at every
+frequency, which is what the cuDSS (and MUMPS) symbolic-analysis reuse compares
+(`fem_symbolic_analysis_reused` in the diagnostics).
 
-| Region A | Region B | Result |
-|---|---|---|
-| unassigned | unassigned | **Region seam**: an interior face. The regions share its nodes (corners, and edge nodes for P2), so pressure and volume flux are continuous through the weak form alone, with no boundary or interface object. A triangle on the face whose tag neither region assigns is dropped. |
-| assigned | assigned | Thin rigid partition: each region keeps its own (duplicated) nodes and boundary, exactly as before seams existed. |
-| assigned | unassigned | Error naming both regions and the assigned one: assign the face in both regions or in neither. |
-
-Faces of regions on different meshes are never seams. A node on a seam face is shared by
-every region on that mesh that contains it.
-
-**Bulk loss at seam nodes.** The interior operator for a request with seams is the region
-operator above, so each region's `bulk_loss_factor` acts on its own elements
-(b_r M_r): a seam node gets each side's mass contribution with that side's factor, and
-regions with different factors (air|air or air|porous) are well defined. The coupled FEM–BEM
-caches still scale mass rows per node; there a seam between regions with different bulk loss
-factors is rejected ("joins different bulk loss factors"), equal factors are exact. The
-aggregate's per-node `bulk_loss_factor_by_vertex` holds the first region's factor at seam nodes.
-
-**Output layout.** `fem_nodal_pressure` keeps one row per region-local vertex, regions
-contiguous in request order (`region_ids`, `node_offsets`, `node_counts`), region-local order
-the sorted mesh vertex index. A seam node therefore appears once in each adjoining region's
-block with one value; consumers need no change. Internally `domains[r].vertex_indices` maps
-region-local vertices to the merged FEM nodes and `domains[r].face_indices` region-local
-boundary triangles to the aggregated ones (0 for a dropped seam triangle).
-
-**Diagnostics.** Results of requests with seams carry `fem_region_seams`: per adjoining region
-pair `region_ids`, `mesh_id`, `face_count` and `node_count`. Requests without seams are
-unchanged (no key, bit-identical results).
-
-## Current scope
-
-- Interior FEM solves (no FEM–BEM interfaces), CPU.
-- Coupled FEM–BEM solves refuse porous regions on every backend (CPU, CUDA, ROCm,
-  Metal) before mesh or device setup, rather than solving the fill as air.
-- Region seams work in interior solves and, for regions of equal bulk loss, in coupled
-  FEM–BEM solves of air regions (porous regions are still refused there).
+**Manual CUDA check.** On a machine with a functional CUDA environment, run
+`python scripts/compare_porous_backends.py`. It runs `porous_coupled_tests.jl` in the CUDA
+Julia environment with `BEAT_RUN_POROUS_CUDA=1`: the radiating porous tube (200, 700,
+1500 Hz) and the air|porous seam workload, monolithic and condensed, Float64 and Float32,
+each against the CPU Float64 solve (tolerance 1e-8 for Float64, 2e-3 for Float32), and the
+condensed sweeps must report `fem_symbolic_analysis_reused` from the second frequency on.
 
 ## Validation
 
@@ -273,10 +292,10 @@ unchanged (no key, bit-identical results).
   ratio 4.0); the references differ from rigid JCA by 1.4–4.4 % (JCAL) and 2.9–36 %
   (limp) over the band, so the check discriminates. Further tests: an air tube anchors the piston sign, air and porous regions in one
   request match their separate solves, the porous operator keeps the air pattern,
-  legacy and explicit air are bit-identical, and accelerator coupled backends refuse
-  porous regions.
-  P2 (ten-node) tetrahedra in the porous operator: the soft-foam tube at 6 elements
-  per wavelength is 60 times more accurate than P1 and converges at about third order.
+  legacy and explicit air are bit-identical, ROCm and Metal coupled solves refuse
+  porous regions naming the backend while CUDA passes the material checks, and P2 (ten-node) tetrahedra in the porous operator: the soft-foam
+  tube at 6 elements per wavelength (mean edge, cubic cells) is 60 times more accurate
+  than P1 and converges at about third order.
 - `porous_coupled_tests.jl`: a 20 mm square tube, 50 mm long, completely filled with
   the same material, piston at z = 0 and its open end an FEM–BEM interface radiating
   into the exterior (the BEM surface is the tube's outside). The reference is
@@ -295,7 +314,6 @@ unchanged (no key, bit-identical results).
   and air-only coupled requests with legacy and explicit air are bit-identical.
   Air-only coupled results were also checked bit-identical against the previous
   engine (tiny workload: Float32/Float64, condensed/monolithic, Float64 FEM).
-  legacy and explicit air are bit-identical, and coupled solves refuse porous regions.
 - `region_seam_tests.jl` (compiled requests, one mesh): an air tube (0.1 m) in front of a
   rigidly backed soft fibrous layer (0.05 m) as two regions with a region seam, piston at
   z = 0. Against the transfer-matrix solution (Allard & Atalla Ch. 11.3.1 and 11.5.1,
@@ -310,5 +328,12 @@ unchanged (no key, bit-identical results).
   the transfer matrix with the loss on the back side only; a face assigned on both sides
   gives the thin rigid partition with results equal to values pinned from engine 97a56c3;
   one-sided assignment errors with both region ids; a coupled FEM–BEM solve of the tiny
-  workload split into two seam-joined regions equals the single-region solve (rtol 1e-9), and
-  differing bulk loss across a coupled seam is rejected.
+  workload split into two seam-joined regions equals the single-region solve (rtol 1e-9); on
+  CPU differing bulk loss across a coupled seam is accepted (monolithic equals condensed,
+  rtol 1e-9); on ROCm and Metal it is rejected, CUDA passes the seam check.
+- `porous_coupled_tests.jl` (backends): the CUDA scatter blocks with their coefficients
+  sum to the host operator (rtol 1e-13, air and air|porous caches) on one pattern at
+  200, 700 and 1500 Hz; per-region caches refuse ROCm and Metal by name; an air|porous
+  seam in the tiny coupled workload gives monolithic equal to condensed (rtol 1e-9) and
+  Float32 with the Float64 FEM reassembly within 1e-4; the backend comparison used by the
+  manual CUDA check runs on CPU (Float64 within 1e-12, Float32 within 2e-3 of CPU Float64).
