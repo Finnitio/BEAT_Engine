@@ -278,6 +278,8 @@ per wavelength misses it.
   seams need equal bulk loss on both sides.
 - Deploy and speaker-ROM evaluation do not form the FEM operator (exterior/ROM only); the
   ROM export reads the condensed CPU system, which already carries the porous operator.
+- The continuous speaker ROM export (`continuous_speaker_rom`) assembles its own air
+  operator; it refuses porous regions and seams with different bulk loss.
 
 **Backends.** Every path forms the same operator on the air pattern. The host builds
 `sum_r a_r K_r + b_r M_r` (`coupled_fem_dynamic_stiffness`), which the CPU monolithic and

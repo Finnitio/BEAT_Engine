@@ -364,6 +364,15 @@ end
     end
 end
 
+@testset "continuous speaker ROM export refuses porous regions and mixed bulk loss seams" begin
+    @test_throws "does not support porous region materials" continuous_prepare_interior(porous_seam_request())
+    request = porous_seam_request()
+    for region in request["compiled_system"]["regions"], (id, factor) in (("region:interior", 0.01), ("region:upper", 0.02))
+        region["id"] == id && (region["loss_model"] = Dict{String,Any}("bulk_loss_factor" => factor))
+    end
+    @test_throws "joins different bulk loss factors" continuous_prepare_interior(request)
+end
+
 """
     porous_backend_comparison(backend; tube_frequencies)
 
