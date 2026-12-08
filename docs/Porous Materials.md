@@ -355,7 +355,7 @@ cache_setup_s` (the per-region operator formation and its one-off cache):
 **Accuracy.** (A) The SAWMOD and `compression_driver` Air requests are the regression requests
 above, bit-identical to v0.7.0 (SAWMOD Float32 against Float64 CPU: exterior pressure 1.3e-5
 relative, 0.002 dB); the one-region `Simple_Sealed` Air request takes the same unchanged air
-path, whose bit-identity `air_only_pinned_tests.jl` pins, but was not compared on this mesh.
+path, which `air_only_pinned_tests.jl` pins to v0.7.0, but was not compared on this mesh.
 (B) The two-region air request takes the per-region path, equal to one region to rounding
 (region-seam tests, rtol 1e-11); not compared on this mesh. (C) Porous outputs of these
 projects have no analytical reference; the operator they run is validated by the analytical
@@ -511,7 +511,8 @@ worker sets BLAS threads to the same count), CPython 3.13.5.
   plane-wave quantity. Further tests: air|air seams (P1 and P2, with and without unassigned
   seam triangles) equal the single-region tube (rtol 1e-11); a lossless|lossy air seam matches
   the transfer matrix with the loss on the back side only; a face assigned on both sides
-  gives the thin rigid partition with results equal to values pinned from engine 97a56c3;
+  gives the thin rigid partition with results equal to values pinned from engine 97a56c3
+  (to rounding: 1e-12 of the norm);
   one-sided assignment errors with both region ids; a coupled FEM–BEM solve of the tiny
   workload split into two seam-joined regions equals the single-region solve (rtol 1e-9); on
   CPU differing bulk loss across a coupled seam is accepted (monolithic equals condensed,
@@ -519,10 +520,13 @@ worker sets BLAS threads to the same count), CPython 3.13.5.
   one mesh, two joined by a seam whose rim lies on a thin rigid partition to the third
   (P1 and P2): the partitioned region keeps its own nodes (zero pressure without a source)
   and the seamed pair equals the single region (rtol 1e-11).
-- `air_only_pinned_tests.jl`: SHA-256 of every output array of air-only requests (interior
-  P1 in both phasor conventions and P2 tubes, the tiny coupled workload condensed and
-  monolithic, Float64) equals the digest produced by v0.7.0 (`c82bb7a`) on the reference
-  machine. The pinned bits depend on the platform's floating-point libraries.
+- `air_only_pinned_tests.jl`: every output array of air-only requests (interior P1 in both
+  phasor conventions and P2 tubes, the tiny coupled workload condensed and monolithic,
+  Float64) matches the first value, last value and sum of squares produced by v0.7.0
+  (`c82bb7a`) to 1e-12 of the array's norm. On the reference machine (Linux x86_64,
+  OpenBLAS, 2 BLAS threads) the interior outputs are bit-identical to v0.7.0; the coupled
+  dense solves vary in the last bits with the BLAS thread count, the CPU's BLAS kernels and
+  upstream changes (about 4e-15 relative), so the test does not pin bits.
 - `porous_coupled_tests.jl` (backends): the CUDA per-region scatter blocks with their
   coefficients sum to the host operator (rtol 1e-13, air|porous cache; air-only caches keep
   the v0.7.0 blocks) on one pattern at

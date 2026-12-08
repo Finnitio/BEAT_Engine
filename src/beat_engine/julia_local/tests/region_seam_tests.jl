@@ -281,10 +281,12 @@ end
         @test -sum(blocks["region:front"][piston]) / 4 ≈ expected rtol=2e-2
     end
     # Pinned values from engine 97a56c3 (before region seams): the partition path is unchanged.
+    # To rounding, not to the bit: the solve's last bits depend on the platform's BLAS kernels.
     front = region_pressures(results[2])["region:front"]
-    @test front[1] == PARTITION_GOLDEN[1]
-    @test front[end] == PARTITION_GOLDEN[2]
-    @test sum(abs2, front) == PARTITION_GOLDEN[3]
+    scale = sqrt(PARTITION_GOLDEN[3])
+    @test front[1] ≈ PARTITION_GOLDEN[1] atol=1e-12 * scale
+    @test front[end] ≈ PARTITION_GOLDEN[2] atol=1e-12 * scale
+    @test sum(abs2, front) ≈ PARTITION_GOLDEN[3] rtol=2e-12
 end
 
 @testset "a shared face assigned on one side only is an error naming both regions" begin
