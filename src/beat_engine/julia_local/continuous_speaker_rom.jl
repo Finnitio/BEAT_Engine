@@ -44,7 +44,7 @@ function continuous_prepare_interior(request)
         trace=interface.bem_trace, gram=interface.fem_load[g,:], flux=interface.bem_flux,
         bem_force=motion.bem_force, bem_velocity=motion.bem_normal_velocity,
         drivers, drive, ports, c, rho, band=Tuple(Float64.(options["continuous_speaker_rom"]["band_hz"])))
-    chambers = [findall(i -> d.vertex_offset < i <= d.vertex_offset+d.vertex_count, order) for d in fem.domains]
+    chambers = [findall(in(Set(d.vertex_indices)), order) for d in fem.domains]
     return model, bem.mesh, chambers
 end
 
